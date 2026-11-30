@@ -1,5 +1,7 @@
 # Experiment35：LLM 驱动的工单理解与分类（DeepSeek Integration）
 
+> **版本关系**：本文档承接 Day26 / Experiment35 的 DeepSeek LLM 工单分类，并记录 Day27 / Experiment36 的可靠性、可观测性、置信度门控、异常恢复和测试改进。当前 `04-labs/34_customer_support_ticket_routing.py` 已包含这两次后续实现；Experiment36 在原有项目文件上增量修改，因此没有独立的 `36_*.py` 脚本。
+
 ## 1. 实验目标与升级背景
 
 Experiment34 原本采用的是 `if/elif` 的方式，通过关键词判断来进行工单分类。
