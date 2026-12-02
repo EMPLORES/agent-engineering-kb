@@ -217,3 +217,155 @@ Mock 模型 API 响应的目的是人为控制模型返回的数据，使测试�
 - Mock 测试不能证明 LLM 本身的分类准确率。
 - 当前没有实现自动重试机制。
 - 尚未建立完整的生产级 Tracing、Monitoring 和 Evaluation 体系。
+
+## 10. Day31 · Checkpoint、Interrupt、SQLite Persistence 与 Store 工程集成
+
+### 10.1 工程升级目标与背景
+
+原有工单分类流程主要依赖运行时的内存状态，程序退出后，未持久化的工作流状态无法直接恢复。本次升级引入 Checkpoint 和 Store 的持久化机制，使工作流状态和客户业务上下文能够在程序重启后继续保留。其中，Checkpoint 支持恢复未完成的工作流，Store 支持不同 Thread 之间共享客户上下文。
+
+- 本次集成的四种机制及其解决的问题：
+  - **Checkpoint：** 保存工单工作流执行状态。
+  - **Interrupt：** 在需要人工判断时暂停工作流。
+  - **SQLite Persistence：** 让 Checkpoint 和 Store 的数据能够跨进程重启保留。
+  - **Store：** 保存同一客户跨工单共享的业务上下文。
+- 本次升级仍然以现有 Customer Support Ticket Routing 项目为载体。
+
+### 10.2 整体工作流设计
+
+记录升级后的实际执行流程：
+
+```text
+START
+  ↓
+validate_ticket
+  ↓
+load_customer_context
+  ↓
+classify_ticket
+  ↓
+assess_priority
+  ↓
+route_category
+  ├── Account → Account Support
+  ├── Technical → Technical Support
+  ├── Order → Order Support
+  └── Unknown / Multiple
+          ↓
+   prepare_manual_review
+          ↓
+   request_manual_review
+          ↓
+       interrupt
+          ↓
+    人工审核并恢复
+  ↓
+finalize_ticket
+  ↓
+save_customer_context
+  ↓
+END
+```
+
+需要说明自动路由与人工审核两条路径，以及人工审核完成前不能提前完成工单。
+
+### 10.3 Checkpoint 与 Store 的职责划分
+
+这是本次工程设计的核心，建议用表格对照：
+
+| 维度 | Checkpoint | Store |
+|---|---|---|
+| 核心职责 | 工作流执行状态 | 客户业务上下文 |
+| 数据范围 | 单个 Thread | 可跨 Thread 共享 |
+| 数据内容 | State、执行进度、暂停状态 | 已完成工单的客户上下文 |
+| 主要用途 | 恢复未完成工单 | 为新工单提供历史上下文 |
+| 持久化方式 | SQLite | SQLite |
+
+同时记录：
+
+- `ticket_id` 作为稳定的 `thread_id`，定位当前工单对应的 Checkpoint。
+- `customer_id` 用于定位客户上下文的标识，定位 Store 中对应的客户数据。
+- 两种机制虽然都使用 SQLite，但数据库分离，职责独立。
+
+### 10.4 SQLite 数据库布局与生命周期
+
+记录最终采用的目录：
+
+```text
+runtime-data/
+├── checkpoints/
+│   └── ticket_checkpoints.sqlite
+└── stores/
+    └── customer_support_store.sqlite
+```
+
+说明：
+
+- Checkpoint 和 Store 分别使用独立 SQLite 数据库。
+- `runtime-data/` 已加入 `.gitignore`，运行数据不提交到 Git。
+- 原有 Day29 的 `experiment40_checkpoints.sqlite` 保留，不覆盖、不迁移。
+- 记录 `SqliteSaver`、`SqliteStore` 的初始化、打开和关闭方式，以及图编译时如何接入这两种持久化组件。具体 API 以实际代码为准。
+
+### 10.5 Interrupt 与人工审核恢复机制
+
+重点记录实际业务执行过程：
+
+1. `prepare_manual_review`：先写入待审核状态。
+2. `request_manual_review`：调用 `interrupt()` 暂停工作流。
+3. 审核人员提交 `selected_queue`、`reviewer`、`review_note`。
+4. 使用 `Command(resume=...)` 恢复执行。
+5. 工单进入后续完成节点。
+
+特别记录一个重要机制细节：
+
+恢复时不会从整个图的起点重新执行，但包含 `interrupt()` 的节点会重新执行；该节点中 `interrupt()` 之前的代码也会再次运行。
+
+因此，暂停节点中不应随意放置不可重复的副作用操作。
+
+### 10.6 Store 的客户上下文读写设计
+
+记录实际采用的结构：
+
+- **Namespace：** `("customers", customer_id, "support_context")`
+- **Key：** `"latest_ticket"`
+- **Value：** 最近一张已完成工单的精简业务摘要。
+
+重点解释读写时机：
+
+- 工单开始时：从 Store 读取该客户已完成工单的上下文。
+- 工单完成后：将本次已确认的工单摘要写入 Store。
+- 待人工审核的工单：不写入 Store。
+- 无效工单：不写入 Store。
+
+用 A、B、C 三张工单的场景说明：如果 B 尚未审核完成，就不应该覆盖 A 已确认的客户上下文；C 应该读取最近一次已确认的信息。
+
+### 10.7 自动化集成测试与验证结果
+
+如实记录这次实际运行的结果：
+
+| 验证项目 | 结果 |
+|---|---:|
+| 置信度门控测试 | 15/15 |
+| 置信度与路由集成测试 | 5/5 |
+| 分类异常与人工审核集成测试 | 3/3 |
+| Checkpoint 关闭并重开后恢复审核工单 | 通过 |
+| Store 关闭并重开后保留上下文 | 通过 |
+| 不同 Thread 共享同一客户上下文 | 通过 |
+| 空工单与缺少 customer_id 验证 | 通过 |
+
+注意：本次自动化测试使用 Mock 控制 LLM API 响应，验证的是原有分类逻辑、置信度门控、异常回退以及 LangGraph 持久化机制之间的工程集成，不代表重新验证了 DeepSeek 模型本身的分类准确率，也不代表完成了真实 API 的完整端到端运行测试。
+
+### 10.8 本次工程实践的边界与总结
+
+记录当前实现边界：
+
+- Store 当前只保存最近一张已完成工单的精简上下文，不是完整业务数据库或工单历史系统。
+- 当前没有引入 Embedding、向量检索或语义搜索。
+- Checkpoint 与 Store 分离，不应混淆工作流状态和业务数据。
+- 当前实现完成了本地 SQLite 持久化验证，不能直接等同于生产级部署方案。
+
+最后总结这次工程实践中形成的三个认识：
+
+1. Checkpoint 解决工作流如何继续执行的问题。
+2. Interrupt 解决工作流何时需要暂停并等待外部输入的问题。
+3. Store 解决不同工单之间如何共享已确认客户上下文的问题。
