@@ -1,8 +1,20 @@
 # OpenAI Agents SDK Project
 
-This directory is reserved for the independent OpenAI Agents SDK engineering project.
+This directory contains documentation for the independent OpenAI Agents SDK engineering project.
 
-The SDK project will be designed and documented separately from the LangGraph project. Its business scenario, architecture, implementation scope, and acceptance criteria will be defined from the Day36 engineering practice; they are intentionally not assumed in advance.
+The project is organized separately from the LangGraph project.
 
-Keep SDK-specific project documentation and implementation artifacts here. Do not mix LangGraph implementation details into this project.
+## Directory Responsibilities
 
+- `02-frameworks/openai-agents-sdk/`: SDK mechanism research and framework-level documentation.
+- `04-labs/projects/openai-agents-sdk/`: Actual project source code, organized by project.
+- `05-projects/openai-agents-sdk/`: Project documentation, engineering implementation records, architecture decisions, and validation results.
+
+## Current Project
+
+### Enterprise Implementation Assistant
+
+- Source code: `04-labs/projects/openai-agents-sdk/enterprise-implementation-assistant/`
+- Project documentation: `enterprise-implementation-assistant.md`
+
+The project uses OpenAI Agents SDK and maintains its own architecture and implementation records. Its design and implementation are independent of the LangGraph project.
